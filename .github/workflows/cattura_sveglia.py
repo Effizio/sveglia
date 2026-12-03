@@ -17,13 +17,19 @@ def hierarchy():
 
 
 def tap(label):
-    for node in hierarchy().iter('node'):
-        if node.get('package') != PACKAGE or node.get('clickable') != 'true':
-            continue
-        if label.casefold() in node.get('text', '').casefold():
-            x1, y1, x2, y2 = map(int, re.findall(r'\d+', node.get('bounds', '')))
-            adb('shell', 'input', 'tap', (x1 + x2) // 2, (y1 + y2) // 2)
-            return
+    for attempt in range(4):
+        tree = hierarchy()
+        for node in tree.iter('node'):
+            if node.get('package') != PACKAGE or node.get('class') != 'android.widget.Button':
+                continue
+            if label.casefold() in node.get('text', '').casefold():
+                x1, y1, x2, y2 = map(int, re.findall(r'\d+', node.get('bounds', '')))
+                adb('shell', 'input', 'tap', (x1 + x2) // 2, (y1 + y2) // 2)
+                return
+        if attempt != 3:
+            time.sleep(1)
+    print([(node.get('package'), node.get('class'), node.get('text'))
+           for node in tree.iter('node') if node.get('text') or node.get('clickable') == 'true'])
     raise RuntimeError(f'Controllo non trovato: {label}')
 
 

@@ -56,6 +56,11 @@ jobs:
           exit 1
       - name: Acquisisci le schermate dell'app in esecuzione
         run: |
+          adb shell settings put global device_provisioned 1
+          adb shell settings put secure user_setup_complete 1
+          adb shell am force-stop com.google.android.setupwizard
+          adb shell input keyevent 224
+          adb shell wm dismiss-keyguard
           adb shell input keyevent 82
           adb shell wm size 1080x1920
           adb shell wm density 440
