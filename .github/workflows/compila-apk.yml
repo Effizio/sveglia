@@ -45,11 +45,11 @@ jobs:
           umask 077
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/sveglia.p12"
 
-      - name: Compila l'APK
+      - name: Compila APK e Android App Bundle
         env:
           BUILD_NUMBER: ${{ github.run_number }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-        run: KEYSTORE_PATH="$RUNNER_TEMP/sveglia.p12" gradle assembleRelease --no-daemon --console=plain
+        run: KEYSTORE_PATH="$RUNNER_TEMP/sveglia.p12" gradle assembleRelease bundleRelease --no-daemon --console=plain
 
       - name: Rimuovi la chiave temporanea
         if: always()
@@ -57,6 +57,19 @@ jobs:
 
       - name: Rinomina
         run: cp app/build/outputs/apk/release/app-release.apk "Sveglia-${{ github.run_number }}.apk"
+
+      - name: Verifica e prepara il bundle per Google Play
+        run: |
+          cp app/build/outputs/bundle/release/app-release.aab "Sveglia-${{ github.run_number }}.aab"
+          jarsigner -verify "Sveglia-${{ github.run_number }}.aab" | tee bundle-signature.txt
+          grep -Fxq 'jar verified.' bundle-signature.txt
+
+      - name: Salva il bundle per Google Play
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sveglia-${{ github.run_number }}-Google-Play
+          path: Sveglia-${{ github.run_number }}.aab
+          if-no-files-found: error
 
       - name: Pubblica la nuova versione
         uses: softprops/action-gh-release@v2
