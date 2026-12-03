@@ -3,6 +3,7 @@ package it.davidemiocic.sveglia;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlarmManager;
+import android.app.AlertDialog;
 import android.app.NotificationManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -61,6 +62,16 @@ public class MainActivity extends Activity {
             bar.addView(b, Ui.weight(this, 1, 4));
         }
         root.addView(bar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        Button privacy = Ui.button(this, getString(R.string.privacy_title), Ui.BG, Ui.TEXT_DIM);
+        privacy.setTextSize(13);
+        privacy.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle(R.string.privacy_title)
+                .setMessage(R.string.privacy_body)
+                .setPositiveButton(android.R.string.ok, null)
+                .show());
+        root.addView(privacy, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         setContentView(root);
