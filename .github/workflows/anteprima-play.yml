@@ -33,10 +33,14 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           echo no | "$(dirname "$sdkmanager")/avdmanager" create avd --name play-preview --package 'system-images;android-35;google_apis;x86_64' --device pixel_6 --force
-          nohup "$ANDROID_HOME/emulator/emulator" -avd play-preview -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect </dev/null > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          timeout 240 adb wait-for-device
+          emulator="$ANDROID_HOME/emulator/emulator"
+          "$emulator" -accel-check || true
+          adb start-server
+          nohup "$emulator" -avd play-preview -no-window -no-snapshot -noaudio -no-boot-anim -gpu software -no-metrics -partition-size 2048 </dev/null > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
           for attempt in {1..120}; do
-            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then exit 0; fi
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then break; fi
+            if [ "$(timeout 4 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then exit 0; fi
             sleep 2
           done
           tail -80 "$RUNNER_TEMP/emulator.log"
