@@ -32,8 +32,17 @@ jobs:
           "$sdkmanager" 'emulator' 'platform-tools' 'system-images;android-35;google_apis;x86_64'
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          echo no | "$(dirname "$sdkmanager")/avdmanager" create avd --name play-preview --package 'system-images;android-35;google_apis;x86_64' --device pixel_6 --force
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avd_path="$ANDROID_AVD_HOME/play-preview.avd"
+          echo no | "$(dirname "$sdkmanager")/avdmanager" create avd --name play-preview --path "$avd_path" --package 'system-images;android-35;google_apis;x86_64' --device pixel_6 --force
+          test -f "$avd_path/config.ini"
+          if [ ! -f "$ANDROID_AVD_HOME/play-preview.ini" ]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$avd_path" > "$ANDROID_AVD_HOME/play-preview.ini"
+          fi
           emulator="$ANDROID_HOME/emulator/emulator"
+          "$emulator" -list-avds | grep -Fx play-preview
           "$emulator" -accel-check || true
           adb start-server
           nohup "$emulator" -avd play-preview -no-window -no-snapshot -noaudio -no-boot-anim -gpu software -no-metrics -partition-size 2048 </dev/null > "$RUNNER_TEMP/emulator.log" 2>&1 &
