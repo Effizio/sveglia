@@ -1,0 +1,8 @@
+.gradle/
+build/
+app/build/
+app/sveglia.p12
+app/sveglia.p12.b64
+local.properties
+*.iml
+.idea/
