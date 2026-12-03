@@ -16,15 +16,26 @@ def hierarchy():
     return ET.fromstring(adb('exec-out', 'cat', '/sdcard/sveglia-ui.xml'))
 
 
+def tap_node(node):
+    x1, y1, x2, y2 = map(int, re.findall(r'\d+', node.get('bounds', '')))
+    adb('shell', 'input', 'tap', (x1 + x2) // 2, (y1 + y2) // 2)
+
+
 def tap(label):
     for attempt in range(4):
         tree = hierarchy()
+        if any('Pixel Launcher' in node.get('text', '') for node in tree.iter('node') if node.get('package') == 'android'):
+            for node in tree.iter('node'):
+                if node.get('package') == 'android' and node.get('text') == 'Close app':
+                    tap_node(node)
+                    adb('shell', 'am', 'start', '-W', '-n', f'{PACKAGE}/.MainActivity')
+                    break
+            continue
         for node in tree.iter('node'):
             if node.get('package') != PACKAGE or node.get('class') != 'android.widget.Button':
                 continue
             if label.casefold() in node.get('text', '').casefold():
-                x1, y1, x2, y2 = map(int, re.findall(r'\d+', node.get('bounds', '')))
-                adb('shell', 'input', 'tap', (x1 + x2) // 2, (y1 + y2) // 2)
+                tap_node(node)
                 return
         if attempt != 3:
             time.sleep(1)

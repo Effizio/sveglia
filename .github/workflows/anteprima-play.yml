@@ -69,6 +69,7 @@ jobs:
           adb shell settings put global animator_duration_scale 0
           adb install -g app/build/outputs/apk/debug/app-debug.apk
           adb shell appops set it.davidemiocic.sveglia USE_FULL_SCREEN_INTENT allow
+          adb shell am force-stop com.google.android.apps.nexuslauncher
           adb shell am start -W -n it.davidemiocic.sveglia/.MainActivity
           mkdir -p screenshots
           python3 .github/workflows/cattura_sveglia.py
