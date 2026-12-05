@@ -10,7 +10,7 @@ permissions:
 jobs:
   sign:
     if: github.repository == 'Effizio/sveglia' && github.ref == 'refs/heads/develop/sveglia-1.4'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       BUILD_NUMBER: '4'
       BUILD_3_CERT_SHA256: '1de603407707debd6f57ef97e8bd917c3871c786f09e16ffc5aa401ae51e834d'
@@ -32,8 +32,10 @@ jobs:
           gradle-version: '8.13'
           cache-disabled: true
 
-      - name: Prepara Android SDK
-        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Verifica Android SDK
+        run: |
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
 
       - name: Esegui Lint e i test della release
         run: gradle lintRelease testReleaseUnitTest --no-daemon --console=plain
