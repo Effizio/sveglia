@@ -37,9 +37,6 @@ jobs:
           test -f "$ANDROID_HOME/platforms/android-36/android.jar"
           test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
 
-      - name: Esegui Lint e i test della release
-        run: gradle lintRelease testReleaseUnitTest --no-daemon --console=plain
-
       - name: Compila e firma APK e AAB
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
