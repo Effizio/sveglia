@@ -60,7 +60,10 @@ public class AlarmsTab {
         long now = System.currentTimeMillis();
         long next = Long.MAX_VALUE;
         for (Alarm a : alarms) {
-            if (a.enabled) next = Math.min(next, a.nextTrigger(now));
+            if (a.enabled) {
+                long scheduled = AlarmScheduler.deadline(act, a.id);
+                if (scheduled > now) next = Math.min(next, scheduled);
+            }
             list.addView(card(a), Ui.matchWrap(act, 0));
             list.addView(Ui.spacer(act, 10));
         }
@@ -94,9 +97,14 @@ public class AlarmsTab {
         Switch sw = new Switch(act);
         sw.setChecked(a.enabled);
         sw.setOnCheckedChangeListener((btn, checked) -> {
-            a.enabled = checked;
-            AlarmStore.put(act, a);
-            long when = AlarmScheduler.schedule(act, a);
+            Alarm latest = AlarmStore.get(act, a.id);
+            if (latest == null) {
+                refresh();
+                return;
+            }
+            latest.enabled = checked;
+            AlarmStore.put(act, latest);
+            long when = AlarmScheduler.schedule(act, latest);
             if (when > 0) {
                 Toast.makeText(act, "Sveglia impostata " + AlarmScheduler.untilText(when),
                         Toast.LENGTH_SHORT).show();

@@ -3,4 +3,12 @@
     <string name="app_name">Sveglia</string>
     <string name="privacy_title">Informativa sulla privacy</string>
     <string name="privacy_body">Sveglia è sviluppata da Davide Miocic. L’app non richiede un account e non invia dati allo sviluppatore. Non contiene pubblicità, strumenti di analisi o SDK di tracciamento.\n\nGli orari, i nomi delle sveglie e le preferenze restano nelle impostazioni locali dell’app. Se hai attivato il backup di Android, il sistema può includere queste impostazioni nel tuo backup. Il movimento rilevato per spegnere una sveglia viene elaborato sul dispositivo e non è conservato.\n\nPuoi eliminare le impostazioni cancellando i dati dell’app dalle impostazioni di Android. Il backup si gestisce dalle impostazioni di Android. Per contattare lo sviluppatore, consulta github.com/Effizio/sveglia.</string>
+    <string name="ringtone_selection">🔔  %1$s</string>
+    <string name="challenge_selection">🎯  %1$s</string>
+    <plurals name="snooze_selection">
+        <item quantity="one">😴  %1$d minuto</item>
+        <item quantity="other">😴  %1$d minuti</item>
+    </plurals>
+    <string name="math_progress">%1$s = ?\n(%2$d di %3$d)</string>
+    <string name="shake_progress">Scuoti forte il telefono!\n%1$d / %2$d</string>
 </resources>

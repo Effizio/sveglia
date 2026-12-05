@@ -1,5 +1,10 @@
 package it.davidemiocic.sveglia;
 
+import android.app.Activity;
+import android.graphics.Insets;
+import android.os.Build;
+import android.view.WindowInsets;
+
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -13,6 +18,28 @@ import android.widget.TextView;
 
 /** Piccole funzioni per costruire l'interfaccia (colori e stili comuni). */
 public final class Ui {
+    @SuppressWarnings("deprecation")
+    static void styleSystemBars(Activity activity) {
+        if (Build.VERSION.SDK_INT < 35) {
+            activity.getWindow().setStatusBarColor(BG);
+            activity.getWindow().setNavigationBarColor(BG);
+        }
+    }
+
+    static void applyInsets(View root) {
+        if (Build.VERSION.SDK_INT < 35) return;
+        int left = root.getPaddingLeft();
+        int top = root.getPaddingTop();
+        int right = root.getPaddingRight();
+        int bottom = root.getPaddingBottom();
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
+                    | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+            view.setPadding(left + safe.left, top + safe.top, right + safe.right, bottom + safe.bottom);
+            return insets;
+        });
+    }
+
     public static final int BG = Color.parseColor("#101418");
     public static final int CARD = Color.parseColor("#1C232B");
     public static final int CARD_OFF = Color.parseColor("#161B21");

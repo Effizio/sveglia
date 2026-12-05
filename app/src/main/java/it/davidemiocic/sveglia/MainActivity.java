@@ -31,13 +31,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().setStatusBarColor(Ui.BG);
-        getWindow().setNavigationBarColor(Ui.BG);
+        Ui.styleSystemBars(this);
         AlarmService.createChannels(this);
 
         LinearLayout root = Ui.column(this);
         root.setBackgroundColor(Ui.BG);
-        root.setFitsSystemWindows(true);
+        Ui.applyInsets(root);
 
         warning = Ui.text(this, "", 14, Ui.TEXT, false);
         warning.setBackground(Ui.rounded(this, Ui.DANGER, 12));
@@ -83,6 +82,7 @@ public class MainActivity extends Activity {
         if (savedInstanceState != null) currentTab = savedInstanceState.getInt("tab", 0);
         showTab(currentTab);
         askNotificationPermission();
+        AlarmScheduler.rescheduleAll(this, false);
     }
 
     @Override
@@ -118,6 +118,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (AlarmService.ringing != null) {
+            startActivity(AlarmService.screenIntent(this, AlarmService.ringing));
+        } else if (!AlarmScheduler.queued(this).isEmpty()) {
+            startService(new Intent(this, AlarmService.class).setAction(AlarmService.ACTION_START)
+                    .putExtra(AlarmService.EXTRA_OPEN_FROM_APP, true));
+        }
         resumeCurrent();
         checkPermissions();
     }

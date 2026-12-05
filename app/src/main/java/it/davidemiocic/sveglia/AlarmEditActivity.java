@@ -37,8 +37,7 @@ public class AlarmEditActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().setStatusBarColor(Ui.BG);
-        getWindow().setNavigationBarColor(Ui.BG);
+        Ui.styleSystemBars(this);
 
         int id = getIntent().getIntExtra(AlarmScheduler.EXTRA_ID, -1);
         alarm = id > 0 ? AlarmStore.get(this, id) : null;
@@ -143,7 +142,7 @@ public class AlarmEditActivity extends Activity {
 
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(Ui.BG);
-        sv.setFitsSystemWindows(true);
+        Ui.applyInsets(sv);
         sv.addView(col);
         setContentView(sv);
     }
@@ -191,17 +190,18 @@ public class AlarmEditActivity extends Activity {
             } catch (Exception ignored) {
             }
         }
-        ringtoneBtn.setText("🔔  " + name);
+        ringtoneBtn.setText(getString(R.string.ringtone_selection, name));
     }
 
     private void paintSnooze() {
-        snoozeBtn.setText("😴  " + alarm.snoozeMin + " minuti");
+        snoozeBtn.setText(getResources().getQuantityString(R.plurals.snooze_selection, alarm.snoozeMin, alarm.snoozeMin));
     }
 
     private void paintChallenge() {
-        challengeBtn.setText("🎯  " + CHALLENGE_NAMES[alarm.challenge]);
+        challengeBtn.setText(getString(R.string.challenge_selection, CHALLENGE_NAMES[alarm.challenge]));
     }
 
+    @SuppressWarnings("deprecation")
     private void pickRingtone() {
         Intent i = new Intent(RingtoneManager.ACTION_RINGTONE_PICKER);
         i.putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM | RingtoneManager.TYPE_RINGTONE);
@@ -218,11 +218,14 @@ public class AlarmEditActivity extends Activity {
         }
     }
 
+    @SuppressWarnings("deprecation")
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_RINGTONE && resultCode == RESULT_OK && data != null) {
-            Uri uri = data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI);
+            Uri uri = android.os.Build.VERSION.SDK_INT >= 33
+                    ? data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri.class)
+                    : data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI);
             if (uri == null || RingtoneManager.isDefault(uri)) alarm.ringtone = null;
             else alarm.ringtone = uri.toString();
             paintRingtone();

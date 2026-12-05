@@ -114,6 +114,9 @@ public class TimerTab {
     }
 
     private long pickerMs() {
+        hPick.clearFocus();
+        mPick.clearFocus();
+        sPick.clearFocus();
         return (hPick.getValue() * 3600L + mPick.getValue() * 60L + sPick.getValue()) * 1000L;
     }
 
@@ -122,29 +125,23 @@ public class TimerTab {
     }
 
     private void startOrPause() {
-        long end = prefs().getLong(KEY_END, 0);
-        if (end > 0) {
-            // pausa
-            AlarmScheduler.cancel(act, AlarmScheduler.TIMER_ID);
-            prefs().edit().remove(KEY_END)
-                    .putLong(KEY_REMAINING, Math.max(0, end - System.currentTimeMillis())).apply();
+        if (AlarmScheduler.deadline(act, AlarmScheduler.TIMER_ID) > 0) {
+            long remaining = AlarmScheduler.timerRemaining(act);
+            if (remaining > 0) AlarmScheduler.stopTimer(act, remaining);
         } else {
             long remaining = prefs().getLong(KEY_REMAINING, 0);
-            if (remaining <= 0) {
-                remaining = pickerMs();
-                if (remaining <= 0) return;
-                prefs().edit().putLong(KEY_LAST, remaining).apply();
+            if (remaining > 0) {
+                AlarmScheduler.startTimer(act, remaining, null);
+            } else {
+                long duration = pickerMs();
+                if (duration > 0) AlarmScheduler.startTimer(act, duration, KEY_LAST);
             }
-            long newEnd = System.currentTimeMillis() + remaining;
-            prefs().edit().putLong(KEY_END, newEnd).remove(KEY_REMAINING).apply();
-            AlarmScheduler.setAt(act, AlarmScheduler.TIMER_ID, newEnd);
         }
         update();
     }
 
     private void reset() {
-        AlarmScheduler.cancel(act, AlarmScheduler.TIMER_ID);
-        prefs().edit().remove(KEY_END).remove(KEY_REMAINING).apply();
+        AlarmScheduler.stopTimer(act, 0);
         update();
     }
 
@@ -153,11 +150,12 @@ public class TimerTab {
         long remaining = prefs().getLong(KEY_REMAINING, 0);
         boolean running = end > 0;
         boolean paused = !running && remaining > 0;
-        if (running) remaining = Math.max(0, end - System.currentTimeMillis());
+        if (running) remaining = AlarmScheduler.timerRemaining(act);
 
         pickers.setVisibility(running || paused ? View.GONE : View.VISIBLE);
         presets.setVisibility(running || paused ? View.GONE : View.VISIBLE);
         display.setVisibility(running || paused ? View.VISIBLE : View.GONE);
+        startBtn.setEnabled(!running || remaining > 0);
         startBtn.setText(running ? "Pausa" : paused ? "Riprendi" : "Avvia");
         resetBtn.setEnabled(running || paused);
         resetBtn.setAlpha(running || paused ? 1f : 0.4f);

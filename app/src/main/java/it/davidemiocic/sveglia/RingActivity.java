@@ -1,11 +1,8 @@
 package it.davidemiocic.sveglia;
 
 import android.app.Activity;
-import android.app.KeyguardManager;
-import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -35,7 +32,7 @@ public class RingActivity extends Activity implements SensorEventListener {
     private static final int MATH_ROUNDS = 3;
     private static final int SHAKES_NEEDED = 20;
 
-    private int alarmId;
+    private AlarmScheduler.Occurrence occurrence;
     private Alarm alarm;
     private TextView clock;
     private LinearLayout challengeBox;
@@ -63,20 +60,43 @@ public class RingActivity extends Activity implements SensorEventListener {
         }
     };
 
-    private final BroadcastReceiver finished = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context c, Intent i) {
-            finish();
-        }
+    private final Runnable ringingChanged = () -> {
+        if (AlarmService.ringing == null) finish();
+        else render(AlarmService.ringing);
     };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         showOverLockScreen();
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> {});
+        }
+        showIntent(getIntent());
+    }
 
-        alarmId = getIntent().getIntExtra(AlarmScheduler.EXTRA_ID, -1);
-        alarm = alarmId == AlarmScheduler.TIMER_ID ? null : AlarmStore.get(this, alarmId);
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        showIntent(intent);
+    }
+
+    private void showIntent(Intent intent) {
+        AlarmScheduler.Occurrence active = AlarmService.ringing;
+        if (active == null || !active.matches(intent.getIntExtra(AlarmScheduler.EXTRA_ID, -1),
+                intent.getLongExtra(AlarmScheduler.EXTRA_AT, 0))) {
+            if (occurrence != active || active == null) finish();
+            return;
+        }
+        if (occurrence != active) render(active);
+    }
+
+    private void render(AlarmScheduler.Occurrence active) {
+        if (sensors != null) sensors.unregisterListener(this);
+        occurrence = active;
+        alarm = active.id == AlarmScheduler.TIMER_ID ? null : AlarmStore.get(this, active.id);
 
         LinearLayout root = Ui.column(this);
         root.setBackgroundColor(Ui.BG);
@@ -88,8 +108,10 @@ public class RingActivity extends Activity implements SensorEventListener {
         clock.setGravity(Gravity.CENTER);
         root.addView(clock);
 
-        String title = alarm == null ? "⏳  Tempo scaduto!" :
-                (alarm.label.isEmpty() ? "⏰  Sveglia" : "⏰  " + alarm.label);
+        String title = active.id == AlarmScheduler.TIMER_ID ? "⏳  Tempo scaduto!" : "⏰  Sveglia";
+        if (alarm != null && AlarmStore.isUnlocked(this) && !alarm.label.isEmpty()) {
+            title = "⏰  " + alarm.label;
+        }
         TextView t = Ui.text(this, title, 24, Ui.ACCENT, true);
         t.setGravity(Gravity.CENTER);
         root.addView(t, Ui.matchWrap(this, 8));
@@ -113,11 +135,10 @@ public class RingActivity extends Activity implements SensorEventListener {
         stop.setOnClickListener(v -> onStopPressed(stop));
         root.addView(stop, Ui.matchWrap(this, 6));
 
+        Ui.applyInsets(root);
         setContentView(root);
-
-        IntentFilter f = new IntentFilter(AlarmService.BROADCAST_FINISHED);
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(finished, f, Context.RECEIVER_NOT_EXPORTED);
-        else registerReceiver(finished, f);
+        handler.removeCallbacks(clockTick);
+        clockTick.run();
     }
 
     @SuppressWarnings("deprecation")
@@ -125,42 +146,43 @@ public class RingActivity extends Activity implements SensorEventListener {
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true);
             setTurnScreenOn(true);
-            KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
-            if (km != null) km.requestDismissKeyguard(this, null);
         } else {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                    | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-                    | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
+                    | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        getWindow().setStatusBarColor(Ui.BG);
-        getWindow().setNavigationBarColor(Ui.BG);
+        Ui.styleSystemBars(this);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (occurrence == null || AlarmService.ringing == null) {
+            finish();
+            return;
+        }
+        AlarmService.ringingChanged = ringingChanged;
+        if (occurrence != AlarmService.ringing) render(AlarmService.ringing);
+        handler.removeCallbacks(clockTick);
         handler.post(clockTick);
-        // Se la sveglia non sta più suonando (es. fermata dalla notifica) chiudo la schermata
-        if (AlarmService.ringingId == -1) finish();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         handler.removeCallbacks(clockTick);
+        if (AlarmService.ringingChanged == ringingChanged) AlarmService.ringingChanged = null;
     }
 
     @Override
     protected void onDestroy() {
-        try {
-            unregisterReceiver(finished);
-        } catch (Exception ignored) {
-        }
+        handler.removeCallbacks(clockTick);
         if (sensors != null) sensors.unregisterListener(this);
         super.onDestroy();
     }
 
+    // Android 13+ usa il callback registrato in onCreate.
+    @android.annotation.SuppressLint("GestureBackNavigation")
     @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
@@ -169,12 +191,11 @@ public class RingActivity extends Activity implements SensorEventListener {
 
     private void sendToService(String action) {
         Intent i = new Intent(this, AlarmService.class);
+        if (occurrence == null) return;
         i.setAction(action);
-        try {
-            startService(i);
-        } catch (Exception ignored) {
-        }
-        finish();
+        i.putExtra(AlarmScheduler.EXTRA_ID, occurrence.id);
+        i.putExtra(AlarmScheduler.EXTRA_AT, occurrence.at);
+        startService(i);
     }
 
     private void onStopPressed(Button stop) {
@@ -239,7 +260,7 @@ public class RingActivity extends Activity implements SensorEventListener {
             mathAnswer = a * b;
             q = a + " × " + b;
         }
-        mathQuestion.setText(q + " = ?\n" + "(" + (mathSolved + 1) + " di " + MATH_ROUNDS + ")");
+        mathQuestion.setText(getString(R.string.math_progress, q, mathSolved + 1, MATH_ROUNDS));
         mathQuestion.setTextSize(34);
         mathInput.setText("");
     }
@@ -303,7 +324,7 @@ public class RingActivity extends Activity implements SensorEventListener {
             lastShake = now;
             shakes++;
             shakeBar.setProgress(shakes);
-            shakeText.setText("Scuoti forte il telefono!\n" + shakes + " / " + SHAKES_NEEDED);
+            shakeText.setText(getString(R.string.shake_progress, shakes, SHAKES_NEEDED));
             if (shakes >= SHAKES_NEEDED) {
                 sensors.unregisterListener(this);
                 sendToService(AlarmService.ACTION_STOP);

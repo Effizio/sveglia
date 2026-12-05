@@ -8,302 +8,221 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
-import android.media.AudioAttributes;
-import android.media.MediaPlayer;
-import android.media.RingtoneManager;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
-import android.os.VibrationEffect;
-import android.os.Vibrator;
 import android.provider.Settings;
-import android.widget.Toast;
 
-import java.text.SimpleDateFormat;
-import java.util.Date;
-import java.util.Locale;
+import java.util.List;
 
-/** Fa suonare la sveglia: suoneria, volume crescente, vibrazione e notifica a schermo intero. */
+/** Suona gli eventi in coda, uno alla volta. Ogni azione identifica la sua occorrenza. */
 public class AlarmService extends Service {
+    static final String EXTRA_OPEN_FROM_APP = "open_from_app";
     public static final String ACTION_START = "it.davidemiocic.sveglia.START";
     public static final String ACTION_STOP = "it.davidemiocic.sveglia.STOP";
     public static final String ACTION_SNOOZE = "it.davidemiocic.sveglia.SNOOZE";
-    public static final String BROADCAST_FINISHED = "it.davidemiocic.sveglia.FINISHED";
 
-    public static final String CHANNEL_RING = "sveglia_suona";
-    public static final String CHANNEL_INFO = "sveglia_info";
-    private static final int NOTIF_ID = 1;
-    private static final long AUTO_STOP_MS = 10 * 60 * 1000L;
+    private static final String CHANNEL_RING = "sveglia_suona";
+    private static final String CHANNEL_FALLBACK = "sveglia_fallback";
+    private static final String CHANNEL_MISSED = "sveglia_info";
+    private static final int NOTIFICATION_ID = 1;
 
-    /** Id della sveglia che sta suonando (-1 se nessuna). */
-    public static volatile int ringingId = -1;
-
-    private MediaPlayer player;
-    private Vibrator vibrator;
+    static AlarmScheduler.Occurrence ringing;
+    static Runnable ringingChanged;
     private PowerManager.WakeLock wakeLock;
+    private AlarmAudio audio;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private float volume = 1f;
+    private final Runnable autoStop = () -> finishCurrent(false, true);
 
-    private final Runnable volumeStep = new Runnable() {
-        @Override
-        public void run() {
-            if (player == null) return;
-            volume = Math.min(1f, volume + 0.02f);
-            try {
-                player.setVolume(volume, volume);
-            } catch (Exception ignored) {
-            }
-            if (volume < 1f) handler.postDelayed(this, 1000);
-        }
-    };
-
-    private final Runnable autoStop = () -> finishAlarm(true);
-
-    @Override
-    public IBinder onBind(Intent intent) {
+    @Override public IBinder onBind(Intent intent) {
         return null;
     }
 
-    public static void createChannels(Context ctx) {
+    static void createChannels(Context context) {
         if (Build.VERSION.SDK_INT < 26) return;
-        NotificationManager nm = ctx.getSystemService(NotificationManager.class);
-        if (nm == null) return;
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
         NotificationChannel ring = new NotificationChannel(CHANNEL_RING, "Sveglia che suona",
                 NotificationManager.IMPORTANCE_HIGH);
         ring.setSound(null, null);
-        ring.enableVibration(false);
-        ring.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-        nm.createNotificationChannel(ring);
-        NotificationChannel info = new NotificationChannel(CHANNEL_INFO, "Informazioni sveglia",
-                NotificationManager.IMPORTANCE_LOW);
-        nm.createNotificationChannel(info);
+        ring.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+        manager.createNotificationChannel(ring);
+        NotificationChannel fallback = new NotificationChannel(CHANNEL_FALLBACK, "Avvisi sveglia",
+                NotificationManager.IMPORTANCE_HIGH);
+        fallback.setSound(Settings.System.DEFAULT_ALARM_ALERT_URI, AlarmAudio.ATTRIBUTES);
+        fallback.enableVibration(true);
+        manager.createNotificationChannel(fallback);
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL_MISSED, "Informazioni sveglia",
+                NotificationManager.IMPORTANCE_LOW));
     }
 
     @SuppressWarnings("deprecation")
-    public static Notification.Builder builder(Context ctx, String channel) {
-        if (Build.VERSION.SDK_INT >= 26) return new Notification.Builder(ctx, channel);
-        return new Notification.Builder(ctx);
+    private static Notification.Builder builder(Context context, String channel) {
+        if (Build.VERSION.SDK_INT >= 26) return new Notification.Builder(context, channel);
+        return new Notification.Builder(context);
+    }
+
+    private static boolean notificationsAllowed(Context context) {
+        return Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    static void notifyFallback(Context context) {
+        if (!notificationsAllowed(context)) return;
+        createChannels(context);
+        PendingIntent open = PendingIntent.getActivity(context, 0,
+                new Intent(context, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        Notification notification = builder(context, CHANNEL_FALLBACK)
+                .setSmallIcon(R.drawable.ic_sveglia)
+                .setCategory(Notification.CATEGORY_ALARM)
+                .setContentTitle("Sveglia o timer in attesa")
+                .setContentText("Apri Sveglia per riprendere la segnalazione.")
+                .setContentIntent(open).setAutoCancel(true).build();
+        context.getSystemService(NotificationManager.class).notify(2, notification);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        String action = intent != null ? intent.getAction() : null;
-        int id = intent != null ? intent.getIntExtra(AlarmScheduler.EXTRA_ID, -1) : -1;
-        if (ACTION_STOP.equals(action)) {
-            finishAlarm(false);
-        } else if (ACTION_SNOOZE.equals(action)) {
-            snooze();
-        } else if (ACTION_START.equals(action)) {
-            startRinging(id);
-        } else {
-            stopSelf();
+        String action = intent == null ? null : intent.getAction();
+        int id = intent == null ? -1 : intent.getIntExtra(AlarmScheduler.EXTRA_ID, -1);
+        long at = intent == null ? 0 : intent.getLongExtra(AlarmScheduler.EXTRA_AT, 0);
+        if (ACTION_START.equals(action) || intent == null) {
+            AlarmScheduler.enqueue(this, id, at);
+            if (ringing == null && !ringNext()) {
+                // startForegroundService richiede la promozione anche se la scadenza è stata annullata.
+                createChannels(this);
+                foreground(builder(this, CHANNEL_RING).setSmallIcon(R.drawable.ic_sveglia)
+                        .setContentTitle(getString(R.string.app_name)).build());
+                stopForeground(STOP_FOREGROUND_REMOVE);
+                stopSelfResult(startId);
+                return START_NOT_STICKY;
+            }
+            if (intent != null && intent.getBooleanExtra(EXTRA_OPEN_FROM_APP, false)) {
+                startActivity(screenIntent(this, ringing).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            }
+        } else if (ringing != null && ringing.matches(id, at)) {
+            if (ACTION_STOP.equals(action)) finishCurrent(false, false);
+            if (ACTION_SNOOZE.equals(action) && id != AlarmScheduler.TIMER_ID) finishCurrent(true, false);
+        } else if (ringing == null) {
+            stopSelfResult(startId);
         }
-        return START_NOT_STICKY;
+        return ringing == null ? START_NOT_STICKY : START_STICKY;
     }
 
-    private void startRinging(int id) {
-        createChannels(this);
-        Alarm alarm = id == AlarmScheduler.TIMER_ID ? null : AlarmStore.get(this, id);
-        if (id != AlarmScheduler.TIMER_ID && alarm == null) {
-            stopSelf();
-            return;
+    private boolean ringNext() {
+        List<AlarmScheduler.Occurrence> events = AlarmScheduler.queued(this);
+        for (AlarmScheduler.Occurrence event : events) {
+            Alarm alarm = AlarmStore.get(this, event.id);
+            if ((event.id != AlarmScheduler.TIMER_ID && (alarm == null || !alarm.enabled))
+                    || System.currentTimeMillis() - event.queuedAt >= AlarmScheduler.QUEUE_LIMIT) {
+                AlarmScheduler.complete(this, event, false);
+                continue;
+            }
+            ringing = event;
+            startRinging(event, alarm);
+            return true;
         }
-        // Se un'altra sveglia stava già suonando, la fermo (senza notificare la UI)
-        stopSound();
-        ringingId = id;
+        return false;
+    }
 
-        String title = alarm == null ? "Tempo scaduto!" :
-                (alarm.label.isEmpty() ? "Sveglia " + alarm.timeText() : alarm.label);
-
-        Intent ui = new Intent(this, RingActivity.class);
-        ui.putExtra(AlarmScheduler.EXTRA_ID, id);
-        ui.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_USER_ACTION);
-        PendingIntent full = PendingIntent.getActivity(this, 1, ui,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-        Notification.Builder b = builder(this, CHANNEL_RING)
+    private void startRinging(AlarmScheduler.Occurrence event, Alarm alarm) {
+        createChannels(this);
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        boolean showLabel = AlarmStore.isUnlocked(this) && alarm != null && !alarm.label.isEmpty();
+        String title = alarm == null ? "Tempo scaduto!" : showLabel ? alarm.label : "Sveglia " + alarm.timeText();
+        PendingIntent screen = PendingIntent.getActivity(this, 0,
+                screenIntent(this, event)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_USER_ACTION),
+                PendingIntent.FLAG_IMMUTABLE);
+        Notification.Builder notification = builder(this, CHANNEL_RING)
                 .setSmallIcon(R.drawable.ic_sveglia)
                 .setContentTitle(title)
                 .setContentText(alarm == null ? "Il timer è finito" : "Tocca per aprire la sveglia")
                 .setCategory(Notification.CATEGORY_ALARM)
-                .setPriority(Notification.PRIORITY_MAX)
-                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setOngoing(true)
-                .setContentIntent(full)
-                .setFullScreenIntent(full, true);
-
-        boolean hasChallenge = alarm != null && alarm.challenge != Alarm.CHALLENGE_NONE;
-        if (alarm != null) {
-            Intent sn = new Intent(this, AlarmService.class).setAction(ACTION_SNOOZE);
-            b.addAction(new Notification.Action.Builder((android.graphics.drawable.Icon) null, "Posticipa " + alarm.snoozeMin + " min",
-                    PendingIntent.getService(this, 2, sn,
-                            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)).build());
+                .setContentIntent(screen);
+        if (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()) {
+            notification.setFullScreenIntent(screen, true);
         }
-        if (!hasChallenge) {
-            Intent st = new Intent(this, AlarmService.class).setAction(ACTION_STOP);
-            b.addAction(new Notification.Action.Builder((android.graphics.drawable.Icon) null, "Ferma",
-                    PendingIntent.getService(this, 3, st,
-                            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)).build());
+        if (Build.VERSION.SDK_INT < 26) setLegacyPriority(notification);
+        if (alarm != null) notification.addAction(action(ACTION_SNOOZE, "Posticipa " + alarm.snoozeMin + " min", event));
+        if (alarm == null || alarm.challenge == Alarm.CHALLENGE_NONE) {
+            notification.addAction(action(ACTION_STOP, "Ferma", event));
         }
+        foreground(notification.build());
+        manager.cancel(2);
 
-        Notification n = b.build();
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-        } else {
-            startForeground(NOTIF_ID, n);
-        }
+        PowerManager power = getSystemService(PowerManager.class);
+        wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sveglia:suona");
+        wakeLock.acquire(AlarmScheduler.RING_LIMIT + 60_000);
 
-        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-        if (pm != null && wakeLock == null) {
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sveglia:suona");
-            wakeLock.acquire(AUTO_STOP_MS + 60000);
-        }
-
-        playSound(alarm);
-        if (alarm == null || alarm.vibrate) startVibration();
-
-        // Prova ad aprire subito la schermata (se il sistema lo consente)
-        try {
-            startActivity(ui);
-        } catch (Exception ignored) {
-        }
-
-        handler.removeCallbacks(autoStop);
-        handler.postDelayed(autoStop, AUTO_STOP_MS);
-    }
-
-    private Uri resolveUri(Alarm alarm) {
-        if (alarm != null && alarm.ringtone != null) return Uri.parse(alarm.ringtone);
-        Uri u = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_ALARM);
-        if (u == null) u = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_RINGTONE);
-        if (u == null) u = Settings.System.DEFAULT_ALARM_ALERT_URI;
-        return u;
-    }
-
-    private void playSound(Alarm alarm) {
-        AudioAttributes attrs = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build();
-        Uri[] candidates = {resolveUri(alarm), Settings.System.DEFAULT_ALARM_ALERT_URI,
-                Settings.System.DEFAULT_RINGTONE_URI};
-        for (Uri uri : candidates) {
-            if (uri == null) continue;
-            try {
-                MediaPlayer mp = new MediaPlayer();
-                mp.setAudioAttributes(attrs);
-                mp.setDataSource(this, uri);
-                mp.setLooping(true);
-                mp.prepare();
-                boolean gradual = alarm != null && alarm.gradual;
-                volume = gradual ? 0.05f : 1f;
-                mp.setVolume(volume, volume);
-                mp.start();
-                player = mp;
-                if (gradual) handler.postDelayed(volumeStep, 1000);
-                return;
-            } catch (Exception ignored) {
-            }
-        }
+        audio = new AlarmAudio(this, handler);
+        audio.start(alarm);
+        handler.postDelayed(autoStop, AlarmScheduler.RING_LIMIT);
     }
 
     @SuppressWarnings("deprecation")
-    private void startVibration() {
-        vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-        if (vibrator == null || !vibrator.hasVibrator()) return;
-        long[] pattern = {0, 800, 600};
-        AudioAttributes attrs = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM).build();
-        if (Build.VERSION.SDK_INT >= 26) {
-            vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0), attrs);
+    private static void setLegacyPriority(Notification.Builder notification) {
+        notification.setPriority(Notification.PRIORITY_MAX);
+    }
+
+    static Intent screenIntent(Context context, AlarmScheduler.Occurrence event) {
+        return eventIntent(context, RingActivity.class, "screen", event);
+    }
+
+    private static Intent eventIntent(Context context, Class<?> component, String action,
+            AlarmScheduler.Occurrence event) {
+        return new Intent(context, component).setAction(action)
+                .setData(AlarmScheduler.intentData(context, action + "/" + event.id + "/" + event.at))
+                .putExtra(AlarmScheduler.EXTRA_ID, event.id).putExtra(AlarmScheduler.EXTRA_AT, event.at);
+    }
+
+    private Notification.Action action(String action, String label, AlarmScheduler.Occurrence event) {
+        PendingIntent pending = PendingIntent.getService(this, 0, eventIntent(this, AlarmService.class, action, event),
+                PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Action.Builder((android.graphics.drawable.Icon) null, label, pending).build();
+    }
+
+    private void foreground(Notification notification) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
         } else {
-            vibrator.vibrate(pattern, 0, attrs);
+            startForeground(NOTIFICATION_ID, notification);
         }
     }
 
-    private void stopSound() {
-        handler.removeCallbacks(volumeStep);
-        if (player != null) {
-            try {
-                player.stop();
-            } catch (Exception ignored) {
-            }
-            player.release();
-            player = null;
+    private void finishCurrent(boolean snooze, boolean timedOut) {
+        AlarmScheduler.Occurrence previous = ringing;
+        if (previous == null) return;
+        releasePlayback();
+        AlarmScheduler.complete(this, previous, snooze);
+        if (timedOut && notificationsAllowed(this)) {
+            getSystemService(NotificationManager.class).notify(previous.key(), 3, builder(this, CHANNEL_MISSED)
+                    .setSmallIcon(R.drawable.ic_sveglia).setContentTitle("Avviso non fermato")
+                    .setContentText("La segnalazione è terminata dopo 10 minuti.")
+                    .setAutoCancel(true).build());
         }
-        if (vibrator != null) {
-            vibrator.cancel();
-            vibrator = null;
+        ringing = null;
+        if (!ringNext()) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
         }
+        if (ringingChanged != null) ringingChanged.run();
     }
 
-    private void snooze() {
-        int id = ringingId;
-        Alarm alarm = AlarmStore.get(this, id);
-        if (alarm == null) {
-            finishAlarm(false);
-            return;
-        }
-        long when = System.currentTimeMillis() + alarm.snoozeMin * 60000L;
-        AlarmScheduler.setAt(this, id, when);
-        String at = new SimpleDateFormat("HH:mm", Locale.ITALY).format(new Date(when));
-        Toast.makeText(this, "Sveglia posticipata alle " + at, Toast.LENGTH_LONG).show();
-        endService();
-    }
-
-    /** Ferma la sveglia e programma la prossima (o disattiva quelle "una volta"). */
-    private void finishAlarm(boolean timedOut) {
-        int id = ringingId;
-        if (id == AlarmScheduler.TIMER_ID) {
-            AlarmStore.prefs(this).edit()
-                    .remove(TimerTab.KEY_END).remove(TimerTab.KEY_REMAINING).apply();
-        } else if (id > 0) {
-            Alarm alarm = AlarmStore.get(this, id);
-            if (alarm != null) {
-                if (alarm.days == 0) {
-                    alarm.enabled = false;
-                    AlarmStore.put(this, alarm);
-                    AlarmScheduler.cancel(this, id);
-                } else {
-                    AlarmScheduler.schedule(this, alarm);
-                }
-            }
-        }
-        if (timedOut) {
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) {
-                nm.notify(2, builder(this, CHANNEL_INFO)
-                        .setSmallIcon(R.drawable.ic_sveglia)
-                        .setContentTitle("Sveglia non fermata")
-                        .setContentText("La sveglia ha suonato per 10 minuti e si è spenta da sola.")
-                        .setAutoCancel(true)
-                        .build());
-            }
-        }
-        endService();
-    }
-
-    private void endService() {
-        handler.removeCallbacks(autoStop);
-        stopSound();
-        ringingId = -1;
-        Intent done = new Intent(BROADCAST_FINISHED);
-        done.setPackage(getPackageName());
-        sendBroadcast(done);
+    private void releasePlayback() {
+        handler.removeCallbacksAndMessages(null);
+        if (audio != null) audio.close();
+        audio = null;
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         wakeLock = null;
-        if (Build.VERSION.SDK_INT >= 24) stopForeground(Service.STOP_FOREGROUND_REMOVE);
-        stopSelf();
     }
 
-    @Override
-    public void onDestroy() {
-        handler.removeCallbacksAndMessages(null);
-        stopSound();
-        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+    @Override public void onDestroy() {
+        releasePlayback();
+        ringing = null;
         super.onDestroy();
     }
 }
